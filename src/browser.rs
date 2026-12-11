@@ -5,7 +5,11 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-pub fn fill(form: crate::forms::FormKind, values: &[String; 7]) -> Result<()> {
+pub fn fill(
+    form: crate::forms::FormKind,
+    values: &[String; 7],
+    sessions: &crate::browser_sessions::Sessions,
+) -> Result<()> {
     let url = form.url();
     let executable = if cfg!(target_os = "macos") {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -20,7 +24,8 @@ pub fn fill(form: crate::forms::FormKind, values: &[String; 7]) -> Result<()> {
         .port();
     let profile =
         std::env::temp_dir().join(format!("auto-reimburse-{}-{}", std::process::id(), port));
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         // Chrome and its updater may outlive this app. Do not let those
         // processes inherit the terminal used to launch the reimbursement app.
         .stdin(Stdio::null())
@@ -32,8 +37,9 @@ pub fn fill(form: crate::forms::FormKind, values: &[String; 7]) -> Result<()> {
             format!("--user-data-dir={}", profile.display()),
             "--no-first-run".into(),
             url.into(),
-        ])
-        .spawn()
+        ]);
+    let child_id = sessions
+        .spawn(&mut command, Some(port))
         .with_context(|| format!("无法启动 Chrome（{executable}），请检查安装路径和执行权限"))?;
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -41,8 +47,11 @@ pub fn fill(form: crate::forms::FormKind, values: &[String; 7]) -> Result<()> {
         .build()?;
     let start = Instant::now();
     let ws = loop {
-        if let Some(status) = child.try_wait().context("无法检查 Chrome 进程状态")? {
-            bail!("Chrome 启动后立即退出（{status}），请检查 Chrome 是否能正常独立启动");
+        if !sessions
+            .is_running(child_id)
+            .context("无法检查 Chrome 进程状态")?
+        {
+            bail!("Chrome 已退出或助手正在关闭，已停止自动填写");
         }
         if let Ok(r) = client
             .get(format!("http://127.0.0.1:{port}/json/list"))

@@ -27,14 +27,25 @@ impl Presets {
             Ok(bytes) => {
                 serde_json::from_slice(&bytes).context("预设 JSON 格式错误，请修复后重新读取")
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let legacy = crate::config::legacy_path("presets.json");
+                if path == self::path() && legacy != path && legacy.exists() {
+                    let presets: Self = serde_json::from_slice(&std::fs::read(legacy)?)
+                        .context("旧预设 JSON 格式错误")?;
+                    presets.save(path)?;
+                    Ok(presets)
+                } else {
+                    Ok(Self::default())
+                }
+            }
             Err(e) => Err(e).context("无法读取预设文件"),
         }
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         use std::io::Write;
-        let mut file =
-            tempfile::NamedTempFile::new_in(path.parent().context("预设文件目录不存在")?)?;
+        let parent = path.parent().context("预设文件目录不存在")?;
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&serde_json::to_vec_pretty(self)?)?;
         file.as_file().sync_all()?;
         file.persist(path).context("无法保存预设文件")?;

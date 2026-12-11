@@ -1,4 +1,5 @@
 mod browser;
+mod browser_sessions;
 mod config;
 mod documents;
 mod forms;
@@ -24,6 +25,7 @@ struct App {
     pending: Option<Receiver<Result<Outcome, String>>>,
     pages: std::sync::Arc<Vec<documents::Page>>,
     presets: Option<presets::Presets>,
+    browser_sessions: browser_sessions::Sessions,
 }
 impl Default for App {
     fn default() -> Self {
@@ -49,6 +51,7 @@ impl Default for App {
             pending: None,
             pages: Default::default(),
             presets: saved_presets,
+            browser_sessions: Default::default(),
         }
     }
 }
@@ -168,13 +171,14 @@ impl App {
             return;
         }
         let values = self.values.clone();
+        let sessions = self.browser_sessions.clone();
         let form = self.form;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = "正在打开 Chrome 并填写问卷…".into();
         std::thread::spawn(move || {
             let _ = tx.send(
-                browser::fill(form, &values)
+                browser::fill(form, &values, &sessions)
                     .map(|_| Outcome::Filled)
                     .map_err(|e| format!("{e:#}")),
             );
@@ -269,7 +273,7 @@ impl App {
                 }
                 ui.label(&self.status);
             });
-            ui.small("程序仅填写，不点击提交；验证码需人工完成。提交后请关闭独立 Chrome 窗口。");
+            ui.small("程序仅填写，不点击提交；验证码需人工完成。关闭助手时会一并关闭它启动的 Chrome 窗口。");
         });
 
         egui::CentralPanel::default().show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
@@ -361,6 +365,12 @@ impl App {
     });});
     }
 }
+impl Drop for App {
+    fn drop(&mut self) {
+        self.browser_sessions.close_all();
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.update_ui(ctx);
@@ -373,7 +383,11 @@ fn main() -> eframe::Result {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1180.0, 860.0])
-                .with_drag_and_drop(true),
+                .with_drag_and_drop(true)
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))
+                        .expect("valid app icon"),
+                ),
             ..Default::default()
         },
         Box::new(|cc| {
@@ -429,6 +443,7 @@ mod tests {
                 pending: None,
                 pages: Default::default(),
                 presets: Some(Default::default()),
+                browser_sessions: Default::default(),
             };
             let _ = ctx.run(
                 egui::RawInput {
@@ -482,6 +497,7 @@ mod tests {
             pending: None,
             pages: Default::default(),
             presets: Some(Default::default()),
+            browser_sessions: Default::default(),
         };
         app.start_fill();
         assert!(app.pending.is_none());

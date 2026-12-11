@@ -1,0 +1,3 @@
+Generated with the built-in image_gen tool.
+
+Use case: logo-brand. Create a polished production desktop app icon for a small Chinese reimbursement paperwork assistant. Single 1024x1024 square icon asset, no presentation sheet. A beautifully simple ivory white receipt/document with a folded upper right corner, two or three short subtle blue lines, and a bold mint-green checkmark badge overlapping the lower right. Deep cobalt to teal subtly graded rounded-square macOS app tile with generous safe margins, crisp clean geometric silhouette, restrained soft dimensionality and gentle ambient shadow. Readable at 32 pixels. No lettering, no currency symbols, no watermark, no surrounding mockup. Transparent canvas outside the rounded-square tile. Centered composition.

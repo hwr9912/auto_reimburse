@@ -23,18 +23,52 @@ impl Default for Config {
     }
 }
 pub fn path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.json")
+    settings_dir().join("config.json")
+}
+fn settings_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Application Support/auto_reimburse");
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(root) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
+        return PathBuf::from(root).join("auto_reimburse");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Some(root) =
+            std::env::var_os("XDG_CONFIG_HOME").filter(|p| PathBuf::from(p).is_absolute())
+        {
+            return PathBuf::from(root).join("auto_reimburse");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config/auto_reimburse");
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("settings")
+}
+pub fn legacy_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
 }
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = path();
-        if !path.exists() {
-            let config = Self::default();
-            config.save()?;
-            return Ok(config);
+        Self::load_from(&path(), &legacy_path("config.json"))
+    }
+    fn load_from(path: &std::path::Path, legacy: &std::path::Path) -> Result<Self> {
+        if path.exists() {
+            return Self::parse(&std::fs::read(path).context("无法读取 config.json")?);
         }
-        let bytes = std::fs::read(&path).context("无法读取 config.json")?;
-        Self::parse(&bytes)
+        let config = if legacy != path && legacy.exists() {
+            Self::parse(&std::fs::read(legacy).context("无法读取旧配置")?)?
+        } else {
+            Self::default()
+        };
+        config.save_to(path)?;
+        Ok(config)
     }
     fn parse(bytes: &[u8]) -> Result<Self> {
         let v: Value =
@@ -58,7 +92,13 @@ impl Config {
         })
     }
     pub fn save(&self) -> Result<()> {
+        self.save_to(&path())
+    }
+    fn save_to(&self, path: &std::path::Path) -> Result<()> {
         use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).context("无法创建用户配置目录")?;
+        }
         let bytes = serde_json::to_vec_pretty(
             &json!({"mode":self.mode,"api_key":self.api_key,"ocr_url":self.ocr_url,"purpose":self.purpose,"chat_base_url":self.chat_base_url,"model":self.model}),
         )?;
@@ -69,7 +109,7 @@ impl Config {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(path()).context("无法保存 config.json")?;
+        let mut file = options.open(path).context("无法保存 config.json")?;
         file.write_all(&bytes)?;
         Ok(())
     }
@@ -109,6 +149,25 @@ fn validate_url(s: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migrate_config_without_overwriting_user_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.json");
+        let new = dir.path().join("user/settings/config.json");
+        let mut c = Config::default();
+        c.model = "original-model".into();
+        c.save_to(&old).unwrap();
+        assert_eq!(
+            Config::load_from(&new, &old).unwrap().model,
+            "original-model"
+        );
+        c.model = "updated-model".into();
+        c.save_to(&old).unwrap();
+        assert_eq!(
+            Config::load_from(&new, &old).unwrap().model,
+            "original-model"
+        );
+    }
     #[test]
     fn config_parse_and_validate() {
         let bytes = include_bytes!("../config.example.json");
