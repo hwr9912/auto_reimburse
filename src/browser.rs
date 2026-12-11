@@ -2,11 +2,11 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
     net::TcpListener,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
-pub const URL: &str = "https://v.wjx.cn/vm/PpEfY67.aspx";
-pub fn fill(values: &[String; 7]) -> Result<()> {
+pub fn fill(form: crate::forms::FormKind, values: &[String; 7]) -> Result<()> {
+    let url = form.url();
     let executable = if cfg!(target_os = "macos") {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     } else if cfg!(target_os = "windows") {
@@ -14,24 +14,36 @@ pub fn fill(values: &[String; 7]) -> Result<()> {
     } else {
         "google-chrome"
     };
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .context("无法创建 Chrome 本地调试端口")?
+        .local_addr()?
+        .port();
     let profile =
         std::env::temp_dir().join(format!("auto-reimburse-{}-{}", std::process::id(), port));
-    Command::new(executable)
+    let mut child = Command::new(executable)
+        // Chrome and its updater may outlive this app. Do not let those
+        // processes inherit the terminal used to launch the reimbursement app.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .args([
             format!("--remote-debugging-port={port}"),
             "--remote-debugging-address=127.0.0.1".into(),
             format!("--user-data-dir={}", profile.display()),
             "--no-first-run".into(),
-            URL.into(),
+            url.into(),
         ])
         .spawn()
-        .context("无法启动 Chrome，请先安装 Google Chrome")?;
+        .with_context(|| format!("无法启动 Chrome（{executable}），请检查安装路径和执行权限"))?;
     let client = reqwest::blocking::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()?;
     let start = Instant::now();
     let ws = loop {
+        if let Some(status) = child.try_wait().context("无法检查 Chrome 进程状态")? {
+            bail!("Chrome 启动后立即退出（{status}），请检查 Chrome 是否能正常独立启动");
+        }
         if let Ok(r) = client
             .get(format!("http://127.0.0.1:{port}/json/list"))
             .send()
@@ -39,7 +51,7 @@ pub fn fill(values: &[String; 7]) -> Result<()> {
             if let Ok(v) = r.json::<Value>() {
                 if let Some(t) = v.as_array().and_then(|a| {
                     a.iter()
-                        .find(|t| t["url"].as_str().unwrap_or("").starts_with(URL))
+                        .find(|t| t["url"].as_str().unwrap_or("").starts_with(url))
                 }) {
                     if let Some(s) = t["webSocketDebuggerUrl"].as_str() {
                         break s.to_owned();
@@ -62,7 +74,7 @@ pub fn fill(values: &[String; 7]) -> Result<()> {
         let script = format!(
             r#"(() => {{
           const values = {};
-          const labels = ['项目负责人','科室','预约单号','总金额','报销内容','经办人姓名','联系方式'];
+          const labels = {};
           if (!document.querySelector('#q7')) return 'loading';
           const inputs = values.map((_,i) => document.querySelector('#q'+(i+1)));
           for(let i=0;i<7;i++) {{
@@ -75,9 +87,12 @@ pub fn fill(values: &[String; 7]) -> Result<()> {
             el.dispatchEvent(new Event('change',{{bubbles:true}}));
           }});
           if(inputs.some((el,i)=>el.value!==values[i])) throw Error('填写结果校验失败');
+          {};
           return 'filled';
         }})()"#,
-            serde_json::to_string(values)?
+            serde_json::to_string(values)?,
+            serde_json::to_string(&form.checks())?,
+            include_str!("agreement.js")
         );
         socket.send(tungstenite::Message::Text(json!({"id":id,"method":"Runtime.evaluate","params":{"expression":script,"returnByValue":true}}).to_string().into()))?;
         let response = loop {

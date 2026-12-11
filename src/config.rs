@@ -48,8 +48,11 @@ impl Config {
         Ok(Self {
             mode: get("mode")?,
             api_key: get("api_key")?,
-            ocr_url: get("ocr_url")?,
-            purpose: get("purpose")?,
+            ocr_url: v["ocr_url"]
+                .as_str()
+                .unwrap_or("https://api.deepseek.com/v1/tools/ocr")
+                .into(),
+            purpose: v["purpose"].as_str().unwrap_or("text_recognition").into(),
             chat_base_url: get("chat_base_url")?,
             model: get("model")?,
         })

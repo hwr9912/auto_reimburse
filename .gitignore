@@ -3,3 +3,11 @@
 .env
 
 /config.json
+
+# 示例数据
+/examples
+/examples/*.json
+/examples/*.png
+/examples/*.jpg
+/examples/*.webp
+/presets.json
